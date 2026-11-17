@@ -47,6 +47,7 @@ function syncCommand(branch) {
  * 배포가 끝난 뒤 텔레그램·컨플루언스가 그것을 읽어 공지한다.
  *
  * static_paths 를 지정하지 않으면 분류하지 않는다(항상 전체 배포).
+ * 변수 force_full 이 참이면(`--params={"force_full":true}`) 정적 판정을 끈다 — 강제 전체 배포.
  */
 class GitSyncStage extends BaseStage {
   async execute(stageConfig, basePath) {
@@ -115,6 +116,13 @@ class GitSyncStage extends BaseStage {
     let from = before;
     let judgeStatic = staticPaths;
 
+    // `--params={"force_full":true}` — 정적 파일만 바뀌었어도 빌드·전체 배포를 강제한다.
+    // 비교 기준은 그대로 잡는다(공지의 변경 범위가 같아야 한다). 정적 판정만 끈다.
+    // 젠킨스는 값을 문자열로 넘기므로 엔진의 isTruthy 로 읽는다('false'·'0' 은 거짓).
+    const forceFull = typeof this.engine.isTruthy === 'function'
+      ? this.engine.isTruthy('force_full')
+      : Boolean(vars.force_full);
+
     if (deployed.commit) {
       from = deployed.commit;
       console.log(`[GitSyncStage] 비교 기준: 이 환경의 마지막 성공 배포 ${deployed.commit.slice(0, 8)} (${deployed.key})`);
@@ -125,6 +133,11 @@ class GitSyncStage extends BaseStage {
     } else {
       judgeStatic = null;
       console.log(`[GitSyncStage] 비교 기준 없음 - ${deployed.why}. 정적 판정 없이 전체 배포합니다.`);
+    }
+
+    if (forceFull && judgeStatic) {
+      judgeStatic = null;
+      console.log(`[GitSyncStage] force_full - 정적 판정 없이 전체 배포(빌드 포함)합니다.`);
     }
 
     this.classify(buildPath, from, after, judgeStatic);

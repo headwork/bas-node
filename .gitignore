@@ -9,3 +9,4 @@ dist/
 bundle_config/deploy/config/*.json
 !bundle_config/deploy/config/project_sample.json
 temp/
+test/

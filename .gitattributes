@@ -1,0 +1,10 @@
+# 줄바꿈 고정 — #P202609_002 [D10]
+#
+# 배포 스크립트는 **원격에서 실행된다.** 체크아웃 설정(core.autocrlf)에 맡기면
+# 개발자 PC 마다 다른 바이트가 커밋되고, 그것이 원격에서 조용히 오작동한다.
+
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# 원격 Linux 용. CRLF 면 `\r` 이 인자 끝에 붙어 경로·명령이 어긋난다.
+*.sh   text eol=lf
