@@ -149,6 +149,7 @@ class DeployState {
         changed_commits_truncated: 0,
         reverted_commits: [],
         announced: false,
+        announced_channels: {},
         cancel_requested: false
       };
       doc.runs.unshift(run);
@@ -204,17 +205,41 @@ class DeployState {
   }
 
   /**
+   * 공지 발송 여부를 채널별로 확인한다.
+   * channel 을 생략하면 옛 단일 표식(announced)을 본다.
+   * 옛 상태 파일(announced_channels 없음)의 announced:true 는 텔레그램 완료로 해석한다.
+   */
+  isAnnounced(key, channel) {
+    const run = this.find(key);
+    if (!run) return false;
+    if (!channel) return Boolean(run.announced);
+    if (run.announced_channels && typeof run.announced_channels === 'object') {
+      return Boolean(run.announced_channels[channel]);
+    }
+    return channel === 'telegram' ? Boolean(run.announced) : false;
+  }
+
+  /**
    * 공지를 보냈다고 표시한다.
    *
    * 젠킨스는 그룹마다 프로세스를 새로 띄우므로(`--only`) 같은 실행을 여러 번
    * 종료 처리하게 된다. 이 표식이 없으면 배포 한 번에 공지가 여러 번 나간다.
+   * 채널(`telegram` · `mail`)을 나눠 기록해야 한 채널 완료가 다른 채널을 막지 않는다.
    *
    * ⚠️ **보관 규칙에는 다시 엮지 않는다.** 예전에 `announced === false` 인 실행을
    *    무조건 남기는 조건이 있었는데, 이 값을 true 로 만드는 코드가 없어서
    *    아무것도 정리되지 않았다(2026-09-01 확인). 그 조건은 걷어낸 상태다.
    */
-  markAnnounced(key) {
-    this.#update(key, run => { run.announced = true; });
+  markAnnounced(key, channel) {
+    this.#update(key, run => {
+      run.announced = true;
+      if (channel) {
+        if (!run.announced_channels || typeof run.announced_channels !== 'object') {
+          run.announced_channels = {};
+        }
+        run.announced_channels[channel] = true;
+      }
+    });
   }
 
   /**

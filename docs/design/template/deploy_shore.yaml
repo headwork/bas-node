@@ -4,6 +4,8 @@ project: "hlngs"
 project_name: "MFM.Shore"
 project_name2: "MFM.SHORE"
 notify_tag: "WESYS"
+MAIL_TO_TEST: "headwork@hanmail.net"
+MAIL_TO_PROD: "it@hls.co.kr;wesys@marineworks.co.kr"
 
 environment: "dev"
 deploy_root: "D:/Deploy"
@@ -87,6 +89,8 @@ server_list:
 #   telegram        공지를 **보낼지**만 정한다. 어떻게 보낼지(젠킨스 잡 경유 여부·토큰·
 #                   채팅방)는 config/<project>.json 의 telegram 블록이 쥔다 —
 #                   서버마다 다른 인프라 정보라 프로젝트를 따라다니는 yaml 에 두지 않는다
+#   mail / mail_to  메일 공지 여부와 수신자. 대상 환경별로 여기서 직접 지정하고,
+#                   어느 젠킨스 잡(hlngsMailSend)·서버(jenkins_dev)로 보낼지는 config 의 mail 블록이 쥔다
 # ─────────────────────────────────────────────────────────────────────────────
 target:
   dev:
@@ -101,6 +105,8 @@ target:
     compress: false             # 690MB 를 zip 하는 데 약 7분. 로컬은 zip 을 쓰지 않는다
     confluence: false
     telegram: false
+    mail: false
+    mail_to: "${MAIL_TO_TEST}"
 
   qa:
     branch: "deploy/qa"
@@ -110,6 +116,8 @@ target:
     deploy_server: *qa_server
     confluence: false
     telegram: false
+    mail: true
+    mail_to: "${MAIL_TO_TEST}"
 
   prod:
     branch: "master"
@@ -119,6 +127,8 @@ target:
     deploy_server: *prod_server
     confluence: false
     telegram: true
+    mail: true
+    mail_to: "${MAIL_TO_PROD}"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 서버 설정 보전

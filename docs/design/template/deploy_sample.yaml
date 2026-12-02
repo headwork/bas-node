@@ -14,9 +14,11 @@ project: "<프로젝트키>"                     # config/<프로젝트키>.json
 project_name: "<프로젝트명>"
 project_name2: "<프로젝트명>"
 # 배포 공지 머리말. `[WESYS-QA]` 의 앞부분이다. 생략하면 project 를 대문자로 쓴다.
-# 보낼지 말지는 target 의 `telegram:` 이 정하고,
-# 어떻게 보낼지(젠킨스 잡 경유 여부·토큰·채팅방)는 config/<프로젝트키>.json 의 telegram 블록이 쥔다.
+# 보낼지 말지는 target 의 `telegram:` · `mail:` (`mail_to:` 수신자 포함) 이 정하고,
+# 어떻게 보낼지(젠킨스 잡·서버·토큰·채팅방)는 config/<프로젝트키>.json 의 telegram / mail 블록이 쥔다.
 notify_tag: "<공지태그>"
+MAIL_TO_TEST: "<테스트수신자@example.com>"
+MAIL_TO_PROD: "<운영수신자1@example.com>;<운영수신자2@example.com>"
 # ⚠️ 인용에 주의한다. cmd 는 따옴표를 **구분자로 먹어** 값이 조용히 뭉개진다.
 #   O  --params="{\"environment\":\"qa\"}"
 #   X  --params={"environment":"qa"}      -> {environment:qa} 가 되어 Invalid JSON
@@ -131,6 +133,8 @@ target:
     compress: false             # 로컬은 zip 을 쓰지 않는다 (대용량은 압축에만 수 분)
     confluence: false
     telegram: false
+    mail: false
+    mail_to: "${MAIL_TO_TEST}"
 
   qa:
     branch: "<QA브랜치>"
@@ -141,6 +145,8 @@ target:
     deploy_server: *qa_server
     confluence: false
     telegram: false
+    mail: false
+    mail_to: "${MAIL_TO_TEST}"
 
   prod:
     branch: "<운영브랜치>"
@@ -151,6 +157,8 @@ target:
     deploy_server: *prod_server
     confluence: false
     telegram: true
+    mail: true
+    mail_to: "${MAIL_TO_PROD}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────

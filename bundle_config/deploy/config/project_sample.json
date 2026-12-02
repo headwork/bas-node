@@ -32,4 +32,11 @@
       , "token" : "${env.TELEGRAM_TOKEN}"
       , "chat_id" : "<채팅방 ID>"
     }
+
+    , "mail" : {
+        "_comment" : "배포 메일 공지. 발송 여부(mail)와 수신자(mail_to)는 YAML target 에서 지정한다. docs/design/배포/04_젠킨스_잡.md"
+      , "job_name" : "<메일 잡 이름 (예: hlngsMailSend)>"
+      , "job_server" : "jenkins_dev"
+      , "mail_type" : "emailext"
+    }
 }

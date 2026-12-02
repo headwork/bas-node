@@ -670,7 +670,7 @@ class PipelineEngine {
         : '(라이브 옆)'],
       ['브랜치', v.branch],
       ['압축', v.compress],
-      ['공지', `telegram=${v.telegram === true} confluence=${v.confluence === true}`],
+      ['공지', `telegram=${v.telegram === true} mail=${v.mail === true}${v.mail === true && v.mail_to ? `(${v.mail_to})` : ''} confluence=${v.confluence === true}`],
       ['그룹', options.only || '(전체)'],
       ['DRY RUN', options.dryRun ? '예 - 실행하지 않습니다' : '아니오']
     ];

@@ -2,18 +2,20 @@ const axios = require('axios');
 const https = require('https');
 
 /**
- * 배포 공지 (텔레그램).
+ * 배포 공지 (텔레그램 · 메일).
  *
  * 기존 젠킨스 `telegram` 잡이 하던 일을 옮긴 것이다. 다른 점은 내용이다 —
  * 기존은 "[QA]서버 배포!" 한 줄이었고, 여기서는 **무엇이 배포됐는지**를 싣는다.
  * 재료(커밋·파일 목록)는 GitSyncStage 가 이미 만들어 상태 파일에 넣어 두었다.
  *
- * 보내는 길은 둘이고, config 의 `telegram.job_name` 이 고른다.
+ * 텔레그램은 보내는 길이 둘이고, config 의 `telegram.job_name` 이 고른다.
  *   있으면  젠킨스 잡을 호출한다 -> 봇 토큰이 젠킨스 자격증명 안에만 있다
  *   없으면  도구가 텔레그램 API 를 직접 친다 -> 젠킨스 없이도 돈다
- * 문안을 만드는 쪽(buildMessage)은 어느 길이든 같다.
+ * 메일은 config 의 `mail.job_name` (예: `hlngsMailSend`) 으로 젠킨스 잡을 호출한다.
+ * 문안을 만드는 쪽(buildMessage)은 어느 채널이든 같다.
  *
- * **보낼지**는 yaml(target 의 `telegram:`)이, **어떻게 보낼지**는 config 가 정한다.
+ * **보낼지·누구에게 보낼지**는 yaml(target 의 `telegram:` · `mail:` · `mail_to:`)이,
+ * **어떻게 보낼지**는 config 가 정한다.
  * 잡 이름·접속정보·토큰은 서버마다 다른 인프라 정보라 파이프라인 정의에 두지 않는다 —
  * yaml 은 프로젝트를 따라다니고 config 는 서버에 남는다.
  *
@@ -23,6 +25,7 @@ const https = require('https');
  *
  * ⚠️ 전송 실패가 배포를 뒤집지 않는다. 삼키고 경고만 남긴다 —
  *    공지가 안 갔다고 성공한 배포를 실패로 만들 이유가 없다.
+ *    텔레그램과 메일도 서로 격리해 한쪽 오류가 다른 쪽 전송을 막지 않는다.
  */
 
 const MAX_COMMITS = 20;     // 초과분은 "... 외 N건" 으로 접는다
@@ -113,20 +116,37 @@ async function send({ token, chatId, text }) {
 }
 
 /**
- * 젠킨스 잡을 거쳐 보낸다. 도착지는 같고, 다른 것은 **토큰이 어디 있느냐**다 —
- * 잡을 쓰면 봇 토큰이 젠킨스 자격증명 안에만 있고 배포 도구는 만지지 않는다.
+ * 메일 제목을 만든다.
+ *   성공: [WeSys Notice] QA 서버 배포 / [WeSys Notice] PROD 서버 배포
+ *   실패: [WeSys Notice] QA 서버 배포 실패 / [WeSys Notice] PROD 서버 배포 실패
  *
- * 잡과의 계약은 파라미터 이름 세 개로 고정한다. 새 잡을 만들 때도 이 이름을 쓴다.
- *   TAG_DEPLOY   QA | PROD  — 잡의 choice 목록이다. 목록에 없는 값을 보내면
- *                             젠킨스가 파라미터를 만들지 못하고 500 으로 되튄다
- *   MSG          본문
- *   FILE_PATH    첨부 경로. 배포 공지는 비워 둔다
+ * `SUBJECT` 는 젠킨스 choice 가 아니라 자유 문자열이므로 환경명을 대문자로 그대로 표기한다.
+ */
+function buildMailSubject({ environment, status = 'success' }) {
+  const env = String(environment || '').toUpperCase() || 'QA';
+  return status === 'success'
+    ? `[WeSys Notice] ${env} 서버 배포`
+    : `[WeSys Notice] ${env} 서버 배포 실패`;
+}
+
+/**
+ * 메일 본문을 만든다. 텔레그램 공지 본문(`buildMessage` 결과)을 그대로 감싼다.
+ */
+function buildMailBody({ text, status = 'success' }) {
+  const intro = status === 'success'
+    ? '배포내용 확인 부탁드립니다.'
+    : '배포 실패 내용 확인 부탁드립니다.';
+  return `${intro}\n\n${text}\n\n감사합니다.`;
+}
+
+/**
+ * 젠킨스 파라미터 잡을 호출하는 공통 헬퍼 (텔레그램 · 메일 공용).
  *
  * 큐에 들어간 것까지만 확인하고 빌드 결과는 기다리지 않는다 —
  * 공지 하나 때문에 배포를 붙잡아 둘 이유가 없다. 잡 이름 오타·파라미터 불일치는
  * 큐에 넣는 시점(404·500)에 드러나므로 흔한 실패는 여기서 잡힌다.
  */
-async function sendViaJenkins({ url, user, token, jobName, tag, text, filePath = '' }) {
+async function triggerJenkinsJob({ url, user, token, jobName, params }) {
   const base = String(url).replace(/\/+$/, '') + '/';
   const common = {
     timeout: 15000,
@@ -148,7 +168,7 @@ async function sendViaJenkins({ url, user, token, jobName, tag, text, filePath =
     }
 
     // URLSearchParams 가 UTF-8 로 퍼센트 인코딩한다. 한글 본문이 그대로 간다.
-    const form = new URLSearchParams({ TAG_DEPLOY: tag, MSG: text, FILE_PATH: filePath });
+    const form = new URLSearchParams(params);
     const res = await axios.post(
       `${base}job/${encodeURIComponent(jobName)}/buildWithParameters`,
       form.toString(),
@@ -172,25 +192,68 @@ async function sendViaJenkins({ url, user, token, jobName, tag, text, filePath =
 }
 
 /**
- * 설정 로더는 값이 없는 `${env.X}` 를 **원문 그대로 남긴다**(config/index.js expandEnv).
- * 비어 있지 않으니 존재 검사는 통과하고, 그 문자열이 토큰인 척 전송에 실려 나간다.
- * 여기서 걸러야 "켜 뒀는데 안 온다"가 이유와 함께 로그에 남는다.
+ * 젠킨스 잡을 거쳐 텔레그램을 보낸다. 도착지는 같고, 다른 것은 **토큰이 어디 있느냐**다 —
+ * 잡을 쓰면 봇 토큰이 젠킨스 자격증명 안에만 있고 배포 도구는 만지지 않는다.
+ *
+ * 잡과의 계약은 파라미터 이름 세 개로 고정한다. 새 잡을 만들 때도 이 이름을 쓴다.
+ *   TAG_DEPLOY   QA | PROD  — 잡의 choice 목록이다. 목록에 없는 값을 보내면
+ *                             젠킨스가 파라미터를 만들지 못하고 500 으로 되튄다
+ *   MSG          본문
+ *   FILE_PATH    첨부 경로. 배포 공지는 비워 둔다
+ */
+async function sendViaJenkins({ url, user, token, jobName, tag, text, filePath = '' }) {
+  return triggerJenkinsJob({
+    url, user, token, jobName,
+    params: { TAG_DEPLOY: tag, MSG: text, FILE_PATH: filePath }
+  });
+}
+
+/**
+ * 젠킨스 메일 전송 잡(`hlngsMailSend`)을 호출한다.
+ *
+ * 잡과의 계약은 파라미터 이름 네 개로 고정한다.
+ *   TO_EMAIL    수신자 이메일 (복수는 세미콜론 `;` 구분)
+ *   MAIL_TYPE   emailext | mail
+ *   SUBJECT     메일 제목
+ *   BODY        메일 본문
+ */
+async function sendMailViaJenkins({
+  url, user, token, jobName, toEmail, mailType = 'emailext', subject, body
+}) {
+  return triggerJenkinsJob({
+    url, user, token, jobName,
+    params: {
+      TO_EMAIL: toEmail,
+      MAIL_TYPE: mailType,
+      SUBJECT: subject,
+      BODY: body
+    }
+  });
+}
+
+/**
+ * 설정 로더(`config/index.js`)와 파이프라인 변수 치환(`PipelineEngine.interpolate`)은
+ * 값이 없는 `${env.X}` · `${VAR}` 를 **원문 그대로 남긴다.**
+ * 비어 있지 않으니 존재 검사는 통과하고, 그 문자열이 토큰이나 수신자 주소인 척 전송에 실려 나간다.
+ * 여기서 걸러야 "켜 뒀는데 안 온다" 혹은 미치환 문자열 오발송을 막고 이유를 로그에 남긴다.
  */
 function missing(value) {
-  return !value || (typeof value === 'string' && value.includes('${env.'));
+  if (value === undefined || value === null) return true;
+  const s = String(value).trim();
+  return !s || /\$\{[^}]+\}/.test(s);
 }
 
 /**
  * 잡을 부를 젠킨스 접속정보. config 의 `jenkins` 블록(URL·USER·API_TOKEN)을 쓴다.
- * 다른 서버의 잡을 부르려면 telegram.job_server 에 블록 이름을 적는다 (예: "jenkins_dev").
+ * 다른 서버의 잡을 부르려면 `<channel>.job_server` 에 블록 이름을 적는다 (예: "jenkins_dev").
  */
-function resolveJenkins(engine, cfg) {
+function resolveJenkins(engine, cfg, channel = 'telegram') {
   const name = cfg.job_server || 'jenkins';
   const jk = (engine.config && engine.config.get) ? (engine.config.get(name, null) || {}) : {};
   if (missing(jk.URL) || missing(jk.USER) || missing(jk.API_TOKEN)) {
-    return { error: `config 의 '${name}' 블록에 URL·USER·API_TOKEN 이 필요합니다 (telegram.job_name 을 쓸 때).` };
+    return { error: `config 의 '${name}' 블록에 URL·USER·API_TOKEN 이 필요합니다 (${channel}.job_name 을 쓸 때).` };
   }
-  return { url: jk.URL, user: jk.USER, token: jk.API_TOKEN };
+  return { url: jk.URL, user: jk.USER, token: jk.API_TOKEN, serverName: name };
 }
 
 /**
@@ -202,43 +265,14 @@ function resolveDeployTag(environment) {
   return String(environment || '').toLowerCase() === 'prod' ? 'PROD' : 'QA';
 }
 
-/**
- * 파이프라인 종료 시점에 호출한다.
- *
- * 부르는 자리가 스테이지가 아닌 이유 — 실패하면 스테이지 목록을 끝까지 돌지 않는다.
- * 특히 라이브를 건드리기 전에 깨지면(빌드 실패 등) 롤백조차 돌지 않아서,
- * `rollback:` 에 넣어 두어도 그런 실패는 영영 공지되지 않는다.
- */
-async function announce(engine, { state, key, status, group, error, dryRun }) {
-  const vars = engine.context.variables || {};
-
-  // 스위치는 yaml 이 쥔다. target 의 `telegram: true/false` 를 그대로 쓴다.
-  if (String(vars.telegram).toLowerCase() !== 'true') return;
-
+/** 텔레그램 채널 전송. 실패해도 던지지 않는다. */
+async function announceTelegram(engine, { state, key, run, text, dryRun }) {
   const cfg = (engine.config && engine.config.get)
     ? (engine.config.get('telegram', null) || {})
     : {};
 
   // 길을 고르는 것은 config 다. 잡 이름이 있으면 젠킨스를 거친다.
   const jobName = missing(cfg.job_name) ? null : cfg.job_name;
-
-  // 상태 파일이 목록의 정본이다. 없을 때만 컨텍스트로 물러선다(단일 프로세스 실행).
-  const run = (state && key) ? state.find(key) : null;
-  const commits = (run && run.changed_commits) || engine.context.changedCommits || [];
-  const files = (run && run.changed_files) || engine.context.changedFiles || [];
-
-  const text = buildMessage({
-    tag: resolveTag(engine),
-    environment: engine.context.environment,
-    status, group, error,
-    commits, files,
-    commitsTruncated: (run && run.changed_commits_truncated) || 0,
-    filesTruncated: (run && run.changed_files_truncated) || 0,
-    gitFrom: vars.git_from,
-    gitTo: vars.git_to,
-    hasChanges: vars.has_changes
-  });
-
   const via = jobName ? `젠킨스 잡 '${jobName}'` : '텔레그램 API 직접';
 
   if (dryRun) {
@@ -250,7 +284,10 @@ async function announce(engine, { state, key, status, group, error, dryRun }) {
   }
 
   // 그룹을 나눠 부르면 같은 실행을 여러 번 종료 처리하게 된다. 한 번만 보낸다.
-  if (run && run.announced) {
+  const already = (state && key && typeof state.isAnnounced === 'function')
+    ? state.isAnnounced(key, 'telegram')
+    : Boolean(run && run.announced);
+  if (already) {
     console.log(`[Notify] 이미 공지된 실행입니다 (key=${key}).`);
     return;
   }
@@ -259,7 +296,7 @@ async function announce(engine, { state, key, status, group, error, dryRun }) {
   // "켜 두었는데 안 온다" 를 로그에서 바로 찾을 수 있어야 한다.
   let r;
   if (jobName) {
-    const jk = resolveJenkins(engine, cfg);
+    const jk = resolveJenkins(engine, cfg, 'telegram');
     if (jk.error) {
       console.log(`[Notify] ${jk.error}`);
       return;
@@ -280,9 +317,125 @@ async function announce(engine, { state, key, status, group, error, dryRun }) {
   }
 
   if (r.ok) {
-    if (state && key) state.markAnnounced(key);
+    if (state && key) state.markAnnounced(key, 'telegram');
   } else {
     console.log(`[Notify] 경고: 공지 전송 실패 (${via}) - ${r.error}`);
+  }
+}
+
+/** 메일 채널 전송 (`hlngsMailSend` 젠킨스 잡). 실패해도 던지지 않는다. */
+async function announceMail(engine, { state, key, status, text, dryRun }) {
+  const vars = engine.context.variables || {};
+  const cfg = (engine.config && engine.config.get)
+    ? (engine.config.get('mail', null) || {})
+    : {};
+
+  const jobName = missing(cfg.job_name) ? null : String(cfg.job_name).trim();
+  const serverName = cfg.job_server || 'jenkins';
+  const mailType = missing(cfg.mail_type) ? 'emailext' : String(cfg.mail_type).trim();
+  const rawToEmail = vars.mail_to;
+  const toEmailValid = !missing(rawToEmail);
+  const toEmail = toEmailValid ? String(rawToEmail).trim() : '';
+
+  const subject = buildMailSubject({ environment: engine.context.environment, status });
+  const body = buildMailBody({ text, status });
+
+  if (dryRun) {
+    const via = jobName ? `젠킨스 잡 '${jobName}' (${serverName})` : '(mail.job_name 미설정)';
+    console.log(`\n[Notify:Mail] --dry-run: ${via} 경로. 아래 내용을 보내지 않고 출력만 합니다.`);
+    console.log(`  TO_EMAIL  : ${toEmailValid ? toEmail : `(미설정/미치환: ${rawToEmail || ''}) — 실제 실행 시 발송 차단`}`);
+    console.log(`  MAIL_TYPE : ${mailType}`);
+    console.log(`  SUBJECT   : ${subject}`);
+    console.log('----------------------------------------');
+    console.log(body);
+    console.log('----------------------------------------');
+    return;
+  }
+
+  // 그룹을 나눠 부르면 같은 실행을 여러 번 종료 처리하게 된다. 한 번만 보낸다.
+  if (state && key && typeof state.isAnnounced === 'function' && state.isAnnounced(key, 'mail')) {
+    console.log(`[Notify:Mail] 이미 메일 공지된 실행입니다 (key=${key}).`);
+    return;
+  }
+
+  if (!jobName) {
+    console.log(`[Notify:Mail] mail.job_name 설정이 없어 메일 공지를 건너뜁니다 ` +
+      `(config/<project>.json 의 mail.job_name).`);
+    return;
+  }
+
+  // ⚠️ 수신자가 비어 있거나 미치환(${VAR})이면 절대 잡을 부르지 않는다.
+  //    빈 값으로 호출하면 젠킨스 잡의 defaultValue 로 조용히 발송된다.
+  if (!toEmailValid) {
+    console.log(`[Notify:Mail] 수신자(mail_to)가 비어 있거나 미치환 변수입니다 ` +
+      `('${rawToEmail || ''}'). 메일 공지를 건너뜁니다.`);
+    return;
+  }
+
+  const jk = resolveJenkins(engine, cfg, 'mail');
+  if (jk.error) {
+    console.log(`[Notify:Mail] ${jk.error}`);
+    return;
+  }
+
+  const r = await sendMailViaJenkins({
+    ...jk, jobName, toEmail, mailType, subject, body
+  });
+  if (r.ok) {
+    console.log(`[Notify:Mail] 젠킨스 잡 '${jobName}' (${serverName}) 호출 완료. 수신자: ${toEmail}` +
+      `${r.queue ? ` (${r.queue})` : ''}`);
+    if (state && key) state.markAnnounced(key, 'mail');
+  } else {
+    console.log(`[Notify:Mail] 경고: 메일 공지 전송 실패 (젠킨스 잡 '${jobName}') - ${r.error}`);
+  }
+}
+
+/**
+ * 파이프라인 종료 시점에 호출한다.
+ *
+ * 부르는 자리가 스테이지가 아닌 이유 — 실패하면 스테이지 목록을 끝까지 돌지 않는다.
+ * 특히 라이브를 건드리기 전에 깨지면(빌드 실패 등) 롤백조차 돌지 않아서,
+ * `rollback:` 에 넣어 두어도 그런 실패는 영영 공지되지 않는다.
+ */
+async function announce(engine, { state, key, status, group, error, dryRun }) {
+  const vars = engine.context.variables || {};
+
+  // 스위치는 yaml 이 쥔다. target 의 `telegram: true/false`, `mail: true/false` 를 독립으로 본다.
+  const telegramOn = String(vars.telegram).toLowerCase() === 'true';
+  const mailOn = String(vars.mail).toLowerCase() === 'true';
+  if (!telegramOn && !mailOn) return;
+
+  // 상태 파일이 목록의 정본이다. 없을 때만 컨텍스트로 물러선다(단일 프로세스 실행).
+  const run = (state && key) ? state.find(key) : null;
+  const commits = (run && run.changed_commits) || engine.context.changedCommits || [];
+  const files = (run && run.changed_files) || engine.context.changedFiles || [];
+
+  const text = buildMessage({
+    tag: resolveTag(engine),
+    environment: engine.context.environment,
+    status, group, error,
+    commits, files,
+    commitsTruncated: (run && run.changed_commits_truncated) || 0,
+    filesTruncated: (run && run.changed_files_truncated) || 0,
+    gitFrom: vars.git_from,
+    gitTo: vars.git_to,
+    hasChanges: vars.has_changes
+  });
+
+  if (telegramOn) {
+    try {
+      await announceTelegram(engine, { state, key, run, text, dryRun });
+    } catch (err) {
+      console.log(`[Notify] 경고: 텔레그램 공지 처리 중 오류 - ${err.message}`);
+    }
+  }
+
+  if (mailOn) {
+    try {
+      await announceMail(engine, { state, key, status, text, dryRun });
+    } catch (err) {
+      console.log(`[Notify:Mail] 경고: 메일 공지 처리 중 오류 - ${err.message}`);
+    }
   }
 }
 
@@ -298,6 +451,8 @@ function resolveTag(engine) {
 }
 
 module.exports = {
-  announce, buildMessage, send, sendViaJenkins, resolveDeployTag,
+  announce, buildMessage, buildMailSubject, buildMailBody,
+  send, sendViaJenkins, sendMailViaJenkins, triggerJenkinsJob,
+  resolveDeployTag, missing,
   MAX_COMMITS, MAX_FILES, MAX_TEXT
 };
